@@ -1,0 +1,607 @@
+local ok, err = pcall(function()
+
+local Players          = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService       = game:GetService("RunService")
+local CoreGui          = game:GetService("CoreGui")
+
+local safeParent = (typeof(gethui) == "function" and gethui()) or CoreGui
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-- =====================
+-- CONFIG
+-- =====================
+local Cfg = {
+    MOONWALK_SPEED  = 8,
+    LERP_FACTOR     = 0.20,
+    STEP_INTERVAL   = 0.12,
+    SWING_WIDTH     = 5.5,
+    MAX_YAW         = 38,
+    TURN_LERP       = 0.04,
+}
+local LOCK_HOLD_TIME  = 0.8
+local DRAG_THRESHOLD  = 12
+
+-- =====================
+-- STATE
+-- =====================
+local moonwalkActive = false
+local stepSide       = 1
+local stepTimer      = 0
+local elapsedTime    = 0
+local isLocked       = false
+local holdTimer      = 0
+local isHolding      = false
+local activeInput    = nil
+local savedWalkSpeed = 16
+local currentFwd     = Vector3.new(0, 0, -1)
+local tapConsumed    = false
+local cfgOpen        = false
+
+-- =====================
+-- HELPERS
+-- =====================
+local function getHRP()
+    local c = player.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+    local c = player.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+-- =====================
+-- GUI ROOT
+-- =====================
+local existing = safeParent:FindFirstChild("MWalkGUI")
+if existing then existing:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name           = "MWalkGUI"
+gui.ResetOnSpawn   = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+if typeof(syn) == "table" and syn.protect_gui then syn.protect_gui(gui) end
+gui.Parent = safeParent
+
+-- =====================
+-- TOGGLE BAR
+-- =====================
+local frame = Instance.new("Frame")
+frame.Size             = UDim2.new(0, 110, 0, 36)
+frame.Position         = UDim2.new(0.5, -55, 0.88, 0)
+frame.BackgroundColor3 = Color3.fromRGB(7, 7, 16)
+frame.BorderSizePixel  = 0
+frame.ClipsDescendants = false
+frame.Parent           = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local stroke = Instance.new("UIStroke")
+stroke.Color     = Color3.fromRGB(55, 55, 155)
+stroke.Thickness = 1.5
+stroke.Parent    = frame
+
+local glow = Instance.new("ImageLabel")
+glow.Size               = UDim2.new(1.6, 0, 2.5, 0)
+glow.Position           = UDim2.new(-0.3, 0, -0.7, 0)
+glow.BackgroundTransparency = 1
+glow.Image              = "rbxassetid://5028857084"
+glow.ImageColor3        = Color3.fromRGB(45, 45, 190)
+glow.ImageTransparency  = 0.88
+glow.ZIndex             = 0
+glow.Parent             = frame
+
+local iconLbl = Instance.new("TextLabel")
+iconLbl.Size               = UDim2.new(0, 22, 1, 0)
+iconLbl.Position           = UDim2.new(0, 4, 0, 0)
+iconLbl.BackgroundTransparency = 1
+iconLbl.Text               = "🌙"
+iconLbl.TextSize           = 14
+iconLbl.Font               = Enum.Font.GothamBold
+iconLbl.ZIndex             = 4
+iconLbl.Parent             = frame
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size               = UDim2.new(1, -50, 1, 0)
+statusLbl.Position           = UDim2.new(0, 26, 0, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text               = "OFF"
+statusLbl.TextColor3         = Color3.fromRGB(90, 90, 90)
+statusLbl.TextSize           = 12
+statusLbl.Font               = Enum.Font.GothamBold
+statusLbl.ZIndex             = 4
+statusLbl.Parent             = frame
+
+local lockLbl = Instance.new("TextLabel")
+lockLbl.Size               = UDim2.new(0, 20, 1, 0)
+lockLbl.Position           = UDim2.new(1, -22, 0, 0)
+lockLbl.BackgroundTransparency = 1
+lockLbl.Text               = ""
+lockLbl.TextColor3         = Color3.fromRGB(255, 210, 60)
+lockLbl.TextSize           = 12
+lockLbl.Font               = Enum.Font.GothamBold
+lockLbl.ZIndex             = 4
+lockLbl.Parent             = frame
+
+local progressBg = Instance.new("Frame")
+progressBg.Size            = UDim2.new(1, 0, 0, 3)
+progressBg.Position        = UDim2.new(0, 0, 1, -3)
+progressBg.BackgroundColor3 = Color3.fromRGB(25, 25, 50)
+progressBg.BorderSizePixel = 0
+progressBg.ZIndex          = 5
+progressBg.Parent          = frame
+
+local progressBar = Instance.new("Frame")
+progressBar.Size            = UDim2.new(0, 0, 1, 0)
+progressBar.BackgroundColor3 = Color3.fromRGB(255, 210, 60)
+progressBar.BorderSizePixel = 0
+progressBar.ZIndex          = 6
+progressBar.Parent          = progressBg
+Instance.new("UICorner", progressBar).CornerRadius = UDim.new(0, 2)
+
+local tapBtn = Instance.new("TextButton")
+tapBtn.Size               = UDim2.new(1, 0, 1, 0)
+tapBtn.BackgroundTransparency = 1
+tapBtn.Text               = ""
+tapBtn.ZIndex             = 7
+tapBtn.Parent             = frame
+
+-- =====================
+-- PLUS BUTTON (top-right of toggle bar)
+-- =====================
+local plusBtn = Instance.new("TextButton")
+plusBtn.Size               = UDim2.new(0, 18, 0, 18)
+plusBtn.Position           = UDim2.new(1, -9, 0, -9)  -- top-right corner overlap
+plusBtn.BackgroundColor3   = Color3.fromRGB(18, 18, 40)
+plusBtn.BorderSizePixel    = 0
+plusBtn.Text               = "+"
+plusBtn.TextColor3         = Color3.fromRGB(120, 180, 255)
+plusBtn.TextSize           = 13
+plusBtn.Font               = Enum.Font.GothamBold
+plusBtn.ZIndex             = 10
+plusBtn.Parent             = frame
+Instance.new("UICorner", plusBtn).CornerRadius = UDim.new(0, 4)
+
+local plusStroke = Instance.new("UIStroke")
+plusStroke.Color     = Color3.fromRGB(60, 80, 180)
+plusStroke.Thickness = 1
+plusStroke.Parent    = plusBtn
+
+-- =====================
+-- CONFIG PANEL
+-- =====================
+local cfgPanel = Instance.new("Frame")
+cfgPanel.Size             = UDim2.new(0, 220, 0, 230)
+cfgPanel.Position         = UDim2.new(0.5, -110, 0.88, -245)  -- above toggle bar
+cfgPanel.BackgroundColor3 = Color3.fromRGB(7, 7, 16)
+cfgPanel.BorderSizePixel  = 0
+cfgPanel.Visible          = false
+cfgPanel.ZIndex           = 20
+cfgPanel.Parent           = gui
+Instance.new("UICorner", cfgPanel).CornerRadius = UDim.new(0, 10)
+
+local cfgStroke = Instance.new("UIStroke")
+cfgStroke.Color     = Color3.fromRGB(60, 80, 180)
+cfgStroke.Thickness = 1.5
+cfgStroke.Parent    = cfgPanel
+
+-- Panel title bar
+local titleBar = Instance.new("Frame")
+titleBar.Size             = UDim2.new(1, 0, 0, 28)
+titleBar.BackgroundColor3 = Color3.fromRGB(14, 14, 32)
+titleBar.BorderSizePixel  = 0
+titleBar.ZIndex           = 21
+titleBar.Parent           = cfgPanel
+Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 10)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size               = UDim2.new(1, -30, 1, 0)
+titleLbl.Position           = UDim2.new(0, 10, 0, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text               = "🌙 Configuration"
+titleLbl.TextColor3         = Color3.fromRGB(120, 180, 255)
+titleLbl.TextSize           = 11
+titleLbl.Font               = Enum.Font.GothamBold
+titleLbl.TextXAlignment     = Enum.TextXAlignment.Left
+titleLbl.ZIndex             = 22
+titleLbl.Parent             = titleBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size               = UDim2.new(0, 20, 0, 20)
+closeBtn.Position           = UDim2.new(1, -24, 0, 4)
+closeBtn.BackgroundColor3   = Color3.fromRGB(180, 50, 50)
+closeBtn.BorderSizePixel    = 0
+closeBtn.Text               = "×"
+closeBtn.TextColor3         = Color3.fromRGB(255, 255, 255)
+closeBtn.TextSize           = 13
+closeBtn.Font               = Enum.Font.GothamBold
+closeBtn.ZIndex             = 22
+closeBtn.Parent             = titleBar
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 4)
+
+-- Scrolling content frame
+local contentFrame = Instance.new("ScrollingFrame")
+contentFrame.Size             = UDim2.new(1, -10, 1, -36)
+contentFrame.Position         = UDim2.new(0, 5, 0, 32)
+contentFrame.BackgroundTransparency = 1
+contentFrame.BorderSizePixel  = 0
+contentFrame.ScrollBarThickness = 2
+contentFrame.ScrollBarImageColor3 = Color3.fromRGB(60, 80, 180)
+contentFrame.CanvasSize       = UDim2.new(0, 0, 0, 0)
+contentFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+contentFrame.ZIndex           = 21
+contentFrame.Parent           = cfgPanel
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.SortOrder    = Enum.SortOrder.LayoutOrder
+listLayout.Padding      = UDim.new(0, 6)
+listLayout.Parent       = contentFrame
+
+local contentPad = Instance.new("UIPadding")
+contentPad.PaddingTop    = UDim.new(0, 4)
+contentPad.PaddingBottom = UDim.new(0, 4)
+contentPad.PaddingLeft   = UDim.new(0, 4)
+contentPad.PaddingRight  = UDim.new(0, 4)
+contentPad.Parent        = contentFrame
+
+-- =====================
+-- SLIDER BUILDER
+-- =====================
+local sliders = {}
+
+local function makeSlider(label, key, minVal, maxVal, decimals, layoutOrder)
+    local row = Instance.new("Frame")
+    row.Size             = UDim2.new(1, 0, 0, 44)
+    row.BackgroundColor3 = Color3.fromRGB(13, 13, 28)
+    row.BorderSizePixel  = 0
+    row.LayoutOrder      = layoutOrder
+    row.ZIndex           = 22
+    row.Parent           = contentFrame
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size               = UDim2.new(1, -8, 0, 16)
+    nameLbl.Position           = UDim2.new(0, 8, 0, 4)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text               = label
+    nameLbl.TextColor3         = Color3.fromRGB(180, 200, 255)
+    nameLbl.TextSize           = 10
+    nameLbl.Font               = Enum.Font.Gotham
+    nameLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    nameLbl.ZIndex             = 23
+    nameLbl.Parent             = row
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size               = UDim2.new(0, 40, 0, 16)
+    valLbl.Position           = UDim2.new(1, -46, 0, 4)
+    valLbl.BackgroundTransparency = 1
+    valLbl.TextColor3         = Color3.fromRGB(70, 225, 255)
+    valLbl.TextSize           = 10
+    valLbl.Font               = Enum.Font.GothamBold
+    valLbl.TextXAlignment     = Enum.TextXAlignment.Right
+    valLbl.ZIndex             = 23
+    valLbl.Parent             = row
+
+    local trackBg = Instance.new("Frame")
+    trackBg.Size             = UDim2.new(1, -16, 0, 6)
+    trackBg.Position         = UDim2.new(0, 8, 0, 28)
+    trackBg.BackgroundColor3 = Color3.fromRGB(25, 25, 55)
+    trackBg.BorderSizePixel  = 0
+    trackBg.ZIndex           = 23
+    trackBg.Parent           = row
+    Instance.new("UICorner", trackBg).CornerRadius = UDim.new(0, 3)
+
+    local trackFill = Instance.new("Frame")
+    trackFill.Size             = UDim2.new(0, 0, 1, 0)
+    trackFill.BackgroundColor3 = Color3.fromRGB(70, 150, 255)
+    trackFill.BorderSizePixel  = 0
+    trackFill.ZIndex           = 24
+    trackFill.Parent           = trackBg
+    Instance.new("UICorner", trackFill).CornerRadius = UDim.new(0, 3)
+
+    local thumb = Instance.new("Frame")
+    thumb.Size             = UDim2.new(0, 10, 0, 10)
+    thumb.AnchorPoint      = Vector2.new(0.5, 0.5)
+    thumb.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    thumb.BorderSizePixel  = 0
+    thumb.ZIndex           = 25
+    thumb.Parent           = trackBg
+    Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
+
+    local function updateSlider(val)
+        val = math.clamp(val, minVal, maxVal)
+        local t = (val - minVal) / (maxVal - minVal)
+        trackFill.Size     = UDim2.new(t, 0, 1, 0)
+        thumb.Position     = UDim2.new(t, 0, 0.5, 0)
+        local fmt = decimals > 0 and ("%." .. decimals .. "f") or "%d"
+        valLbl.Text        = string.format(fmt, val)
+        Cfg[key]           = val
+    end
+
+    updateSlider(Cfg[key])
+
+    local draggingSlider = false
+    trackBg.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1
+        or inp.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = true
+            local rel = inp.Position.X - trackBg.AbsolutePosition.X
+            local t   = math.clamp(rel / trackBg.AbsoluteSize.X, 0, 1)
+            updateSlider(minVal + (maxVal - minVal) * t)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if not draggingSlider then return end
+        if inp.UserInputType == Enum.UserInputType.MouseMovement
+        or inp.UserInputType == Enum.UserInputType.Touch then
+            local rel = inp.Position.X - trackBg.AbsolutePosition.X
+            local t   = math.clamp(rel / trackBg.AbsoluteSize.X, 0, 1)
+            updateSlider(minVal + (maxVal - minVal) * t)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1
+        or inp.UserInputType == Enum.UserInputType.Touch then
+            draggingSlider = false
+        end
+    end)
+
+    sliders[key] = updateSlider
+end
+
+-- Build sliders
+makeSlider("Walk Speed",    "MOONWALK_SPEED",  2,  30,  0, 1)
+makeSlider("Swing Width",   "SWING_WIDTH",     0,  15,  1, 2)
+makeSlider("Max Yaw",       "MAX_YAW",         0,  60,  0, 3)
+makeSlider("Lerp Factor",   "LERP_FACTOR",     0.01, 0.5, 2, 4)
+makeSlider("Step Interval", "STEP_INTERVAL",   0.04, 0.4, 2, 5)
+makeSlider("Turn Speed",    "TURN_LERP",       0.01, 0.2, 2, 6)
+
+-- =====================
+-- PANEL OPEN / CLOSE
+-- =====================
+local function setCfgOpen(val)
+    cfgOpen          = val
+    cfgPanel.Visible = val
+    plusBtn.Text     = val and "−" or "+"
+    plusBtn.TextColor3 = val
+        and Color3.fromRGB(255, 100, 100)
+        or  Color3.fromRGB(120, 180, 255)
+    plusStroke.Color = val
+        and Color3.fromRGB(180, 50, 50)
+        or  Color3.fromRGB(60, 80, 180)
+end
+
+plusBtn.MouseButton1Click:Connect(function()
+    setCfgOpen(not cfgOpen)
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    setCfgOpen(false)
+end)
+
+-- =====================
+-- UI UPDATE
+-- =====================
+local function refreshUI()
+    if moonwalkActive then
+        stroke.Color         = isLocked and Color3.fromRGB(255, 200, 40) or Color3.fromRGB(70, 200, 255)
+        glow.ImageColor3     = Color3.fromRGB(50, 170, 255)
+        statusLbl.Text       = "ON"
+        statusLbl.TextColor3 = Color3.fromRGB(70, 225, 255)
+    else
+        stroke.Color         = isLocked and Color3.fromRGB(255, 200, 40) or Color3.fromRGB(55, 55, 155)
+        glow.ImageColor3     = Color3.fromRGB(45, 45, 190)
+        statusLbl.Text       = "OFF"
+        statusLbl.TextColor3 = Color3.fromRGB(90, 90, 90)
+    end
+    lockLbl.Text = isLocked and "🔒" or ""
+end
+
+-- =====================
+-- APPLY STATE
+-- =====================
+local function applyToCharacter()
+    local hum = getHum()
+    if not hum then return end
+
+    if moonwalkActive then
+        savedWalkSpeed = hum.WalkSpeed
+        local camLook = camera.CFrame.LookVector
+        local snap = Vector3.new(camLook.X, 0, camLook.Z)
+        if snap.Magnitude > 0.01 then
+            currentFwd = snap.Unit
+        end
+    end
+
+    hum.AutoRotate = not moonwalkActive
+    hum.WalkSpeed  = moonwalkActive and Cfg.MOONWALK_SPEED or savedWalkSpeed
+end
+
+-- =====================
+-- DRAG + HOLD LOCK
+-- =====================
+local dragging, dragStart, startPos = false, nil, nil
+
+local function cancelHold()
+    isHolding = false
+    holdTimer = 0
+    progressBar.Size = UDim2.new(0, 0, 1, 0)
+end
+
+tapBtn.InputBegan:Connect(function(inp)
+    if inp.UserInputType ~= Enum.UserInputType.Touch
+    and inp.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if activeInput ~= nil then return end
+
+    activeInput  = inp
+    isHolding    = true
+    holdTimer    = 0
+    dragStart    = inp.Position
+    startPos     = frame.Position
+    dragging     = false
+    tapConsumed  = false
+end)
+
+UserInputService.InputChanged:Connect(function(inp)
+    if inp ~= activeInput then return end
+    if not isHolding then return end
+
+    local d    = inp.Position - dragStart
+    local dist = math.sqrt(d.X^2 + d.Y^2)
+
+    if dist > DRAG_THRESHOLD then
+        if not dragging then
+            dragging  = true
+            holdTimer = 0
+            progressBar.Size = UDim2.new(0, 0, 1, 0)
+        end
+    end
+
+    if dragging and not isLocked then
+        frame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y
+        )
+        -- keep cfg panel glued above toggle bar while dragging
+        cfgPanel.Position = UDim2.new(
+            frame.Position.X.Scale,
+            frame.Position.X.Offset - 55,
+            frame.Position.Y.Scale,
+            frame.Position.Y.Offset - 245
+        )
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(inp)
+    if inp ~= activeInput then return end
+
+    local wasDragging = dragging
+    local heldTime    = holdTimer
+
+    dragging    = false
+    activeInput = nil
+    cancelHold()
+
+    if not tapConsumed and not wasDragging and heldTime < LOCK_HOLD_TIME then
+        tapConsumed    = true
+        moonwalkActive = not moonwalkActive
+        stepTimer      = 0
+        stepSide       = 1
+        elapsedTime    = 0
+        applyToCharacter()
+        refreshUI()
+    end
+end)
+
+-- =====================
+-- KEYBOARD [M] + [Q]
+-- =====================
+UserInputService.InputBegan:Connect(function(inp, gp)
+    if gp then return end
+    if inp.KeyCode == Enum.KeyCode.M or inp.KeyCode == Enum.KeyCode.Q then
+        moonwalkActive = not moonwalkActive
+        stepTimer   = 0
+        stepSide    = 1
+        elapsedTime = 0
+        applyToCharacter()
+        refreshUI()
+    end
+end)
+
+-- =====================
+-- RESPAWN HANDLER
+-- =====================
+local function onCharacterAdded(newChar)
+    newChar:WaitForChild("HumanoidRootPart")
+    newChar:WaitForChild("Humanoid")
+    task.wait(0.5)
+    stepTimer   = 0
+    stepSide    = 1
+    elapsedTime = 0
+    applyToCharacter()
+end
+
+player.CharacterAdded:Connect(onCharacterAdded)
+if player.Character then
+    task.spawn(function() onCharacterAdded(player.Character) end)
+end
+
+-- =====================
+-- HOLD TIMER LOOP
+-- =====================
+RunService.Heartbeat:Connect(function(dt)
+    if not isHolding or dragging then return end
+
+    holdTimer = holdTimer + dt
+    local progress = math.clamp(holdTimer / LOCK_HOLD_TIME, 0, 1)
+    progressBar.Size = UDim2.new(progress, 0, 1, 0)
+
+    if holdTimer >= LOCK_HOLD_TIME then
+        isLocked = not isLocked
+        cancelHold()
+        refreshUI()
+    end
+end)
+
+-- =====================
+-- MAIN LOOP
+-- =====================
+RunService.RenderStepped:Connect(function(dt)
+    if not moonwalkActive then return end
+
+    local hrp = getHRP()
+    local hum = getHum()
+    if not hrp or not hum or hum.Health <= 0 then return end
+
+    if hum.WalkSpeed ~= Cfg.MOONWALK_SPEED then
+        hum.WalkSpeed = Cfg.MOONWALK_SPEED
+    end
+
+    stepTimer   = stepTimer + dt
+    elapsedTime = elapsedTime + dt
+
+    if stepTimer >= Cfg.STEP_INTERVAL then
+        stepTimer = 0
+        stepSide  = -stepSide
+    end
+
+    local camLook   = camera.CFrame.LookVector
+    local targetFwd = Vector3.new(camLook.X, 0, camLook.Z)
+    if targetFwd.Magnitude > 0.01 then
+        currentFwd = currentFwd:Lerp(targetFwd.Unit, Cfg.TURN_LERP)
+    end
+    local fwd = currentFwd.Magnitude > 0.01 and currentFwd.Unit or targetFwd.Unit
+
+    local rightVec = Vector3.new(fwd.Z, 0, -fwd.X)
+
+    local sineFreq = 1 / (Cfg.STEP_INTERVAL * 2)
+    local sineVal  = math.sin(elapsedTime * sineFreq * 2 * math.pi)
+
+    local backVel = -fwd      * Cfg.MOONWALK_SPEED
+    local sideVel =  rightVec * sineVal * Cfg.SWING_WIDTH
+
+    local targetVel = Vector3.new(
+        backVel.X + sideVel.X,
+        hrp.AssemblyLinearVelocity.Y,
+        backVel.Z + sideVel.Z
+    )
+    hrp.AssemblyLinearVelocity = hrp.AssemblyLinearVelocity:Lerp(targetVel, Cfg.LERP_FACTOR)
+
+    local yawRad     = math.rad(sineVal * Cfg.MAX_YAW)
+    local faceTarget = hrp.Position + fwd
+    local faceCF     = CFrame.new(hrp.Position, faceTarget)
+
+    hrp.CFrame = CFrame.new(hrp.Position)
+        * CFrame.fromMatrix(Vector3.new(), faceCF.RightVector, faceCF.UpVector)
+        * CFrame.Angles(0, yawRad, 0)
+end)
+
+refreshUI()
+print("🌙 Moonwalk Loaded | [M] / [Q] toggle | Tahan 0.8s = Lock posisi")
+
+end)
+if not ok then
+    warn("🌙 Moonwalk error: " .. tostring(err))
+end
